@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Security
+- Confirmed policy-bundle tampering (`BundleTampered`/`SignatureInvalid`/`UntrustedSigner`) now blocks the build: `applyPolicyBundleVerification()` records a CRITICAL violation and sets status `NON_COMPLIANT` instead of only warning; non-critical verification failures remain HIGH warnings (#311).
 - Prevent duplicate state-changing RPC submissions by requiring explicit idempotency before retries or cross-verification; add canonical projected quorum verification with distinct unavailable and failed outcomes (#348).
 - Added fail-closed audit report verification against exact Stellar transactions, trusted anchor accounts, and full SHA-256 `MEMO_HASH` values, with explicit legacy support (#306).
 - Fail closed when OPA policy evaluation crashes or times out instead of silently using the weaker TypeScript fallback (#301).

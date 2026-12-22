@@ -308,9 +308,14 @@ export class PolicyEngine {
    * the Rego policy bundle (Issue #171 / VAG-003). When bundle signing is
    * configured (POLICY_BUNDLE_SIGNATURE + POLICY_BUNDLE_SIGNERS), verify the
    * on-disk bundle against a manifest signed offline by a trusted maintainer
-   * key. Observational-only: failures are surfaced as high/critical WARNINGS
-   * (which reportToDashboard() forwards as alerts) — they never silently drop,
-   * but this control holds no on-chain halt authority.
+   * key.
+   *
+   * Confirmed tampering (Issue #311) — BundleTampered, SignatureInvalid, or
+   * UntrustedSigner — is a hard violation: it promotes the result to
+   * NON_COMPLIANT so the build is blocked instead of merely warned about.
+   * Other verification failures (e.g. a missing manifest) remain HIGH
+   * warnings, which reportToDashboard() forwards as alerts; they never
+   * silently drop.
    */
   private applyPolicyBundleVerification(result: EvaluationResult): void {
     const verifier = new PolicyBundleVerifier({ policiesDir: this.policiesDir });
@@ -323,21 +328,41 @@ export class PolicyEngine {
       return;
     }
 
+    let tamperingConfirmed = false;
     for (const err of verification.errors) {
       const critical =
         err.code === PolicyBundleErrorCode.BundleTampered ||
         err.code === PolicyBundleErrorCode.SignatureInvalid ||
         err.code === PolicyBundleErrorCode.UntrustedSigner;
-      result.warnings.push({
-        rule: err.code,
-        severity: critical ? "CRITICAL" : "HIGH",
-        message: `⚠️  Policy bundle signature verification failed: ${err.message}`,
-        detail: err.detail || err.message,
-      });
+      if (critical) {
+        tamperingConfirmed = true;
+        result.violations.push({
+          rule: err.code,
+          severity: "CRITICAL",
+          message: `❌ Policy bundle integrity check failed: ${err.message}`,
+          detail: err.detail || err.message,
+        });
+      } else {
+        result.warnings.push({
+          rule: err.code,
+          severity: "HIGH",
+          message: `⚠️  Policy bundle signature verification failed: ${err.message}`,
+          detail: err.detail || err.message,
+        });
+      }
     }
 
+    result.violations_count = result.violations.length;
     result.warnings_count = result.warnings.length;
-    if (result.status === "COMPLIANT") {
+    result.high_severity_violations = result.violations.filter(
+      (v) => v.severity === "CRITICAL" || v.severity === "HIGH"
+    );
+
+    if (tamperingConfirmed) {
+      result.status = "NON_COMPLIANT";
+      result.summary =
+        `❌ Policy bundle tampering detected — blocking build. ${result.summary}`.trim();
+    } else if (result.status === "COMPLIANT") {
       result.status = "WARNING";
     }
   }
