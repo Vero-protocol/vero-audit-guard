@@ -118,7 +118,7 @@ export interface RelayerMetrics {
 }
 
 export interface AnomalyAlert {
-  type: "NONCE_SPIKE" | "FAILED_TX_BURST" | "UNAUTHORIZED_ADDRESS" | "THREAT_FEED_MATCH" | "NONCE_REUSE" | "RELAYER_LATENCY_HIGH";
+  type: "NONCE_SPIKE" | "FAILED_TX_BURST" | "UNAUTHORIZED_ADDRESS" | "THREAT_FEED_MATCH" | "THREAT_FEED_UNCONFIGURED" | "THREAT_FEED_STALE" | "NONCE_REUSE" | "RELAYER_LATENCY_HIGH";
   severity: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
   address?: string;
   detail: string;
@@ -296,8 +296,24 @@ function saveNonces(): void {
   }
 }
 
-function analyze(metrics: RelayerMetrics[]): AnomalyAlert[] {
+function analyze(
+  metrics: RelayerMetrics[],
+  fetcher: ThreatFeedFetcher = threatFetcher
+): AnomalyAlert[] {
   const detected: AnomalyAlert[] = [];
+
+  // Threat-feed health (#353): an unconfigured, never-loaded, or stale
+  // feed must raise a distinguishable alert on every run instead of
+  // silently reporting "no threats".
+  const feedHealthAlert = fetcher.getHealthAlert();
+  if (feedHealthAlert !== null) {
+    detected.push({
+      type: feedHealthAlert.type,
+      severity: feedHealthAlert.severity,
+      detail: feedHealthAlert.detail,
+      timestamp: metrics[0]?.timestamp ?? feedHealthAlert.timestamp,
+    });
+  }
 
   for (const m of metrics) {
     const prevNonce = previousNonces.get(m.address) ?? m.nonce;
@@ -345,13 +361,17 @@ function analyze(metrics: RelayerMetrics[]): AnomalyAlert[] {
       });
     }
 
-    // Threat feed match
-    if (threatFetcher.isThreat(m.address)) {
+    // Threat feed match (flagged when the underlying data is stale, so
+    // the alert never claims an "active" blocklist for old data — #353)
+    const threatCheck = fetcher.checkThreat(m.address);
+    if (threatCheck.isThreat) {
       detected.push({
         type: "THREAT_FEED_MATCH",
         severity: "CRITICAL",
         address: m.address,
-        detail: `Address matches active blocklist in threat feed (last updated: ${threatFetcher.getLastUpdated()?.toISOString() ?? "never"})`,
+        detail: threatCheck.stale
+          ? `Address matches blocklist in STALE threat feed data (last updated: ${fetcher.getLastUpdated()?.toISOString() ?? "never"}); treat this match as stale`
+          : `Address matches active blocklist in threat feed (last updated: ${fetcher.getLastUpdated()?.toISOString() ?? "never"})`,
         timestamp: m.timestamp,
       });
     }
@@ -388,7 +408,10 @@ export function resetState(): void {
   metricsIngestionGuard._reset();
 }
 
-export async function runOnce(metrics: RelayerMetrics[]): Promise<AnomalyAlert[]> {
+export async function runOnce(
+  metrics: RelayerMetrics[],
+  fetcher: ThreatFeedFetcher = threatFetcher
+): Promise<AnomalyAlert[]> {
   // VAG-012: run each metrics item through the ingestion guard before
   // processing.  Rate-limited or malformed items are surfaced as alerts and
   // skipped — this is observational only and does NOT affect on-chain state.
@@ -424,7 +447,7 @@ export async function runOnce(metrics: RelayerMetrics[]): Promise<AnomalyAlert[]
     );
   }
 
-  const found = analyze(accepted);
+  const found = analyze(accepted, fetcher);
   found.forEach(emit);
   return found;
 }
