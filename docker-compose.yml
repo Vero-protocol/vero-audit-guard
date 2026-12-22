@@ -54,6 +54,7 @@ services:
       RPC_NODE_URLS: ${RPC_NODE_URLS:-}
       THREAT_FEED_URLS: ${THREAT_FEED_URLS:-}
       THREAT_FEED_URL: ${THREAT_FEED_URL:-}
+      THREAT_FEED_MAX_AGE_MS: ${THREAT_FEED_MAX_AGE_MS:-}
     depends_on:
       atomic-rpc-relayer-bridge:
         condition: service_healthy
